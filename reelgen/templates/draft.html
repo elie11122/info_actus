@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}reelgen — aperçu{% endblock %}
+{% block subtitle %}aperçu des slides{% endblock %}
+
+{% block content %}
+<h1>Aperçu des slides</h1>
+
+{% if job.status != "terminé" %}
+  <p class="lede">Statut : <span class="badge warn" id="statusbadge">{{ job.status }}</span></p>
+  <div class="panel">
+    <h2>Journal</h2>
+    <div class="log" id="log">{{ job.log | join("\n") }}</div>
+    {% if job.error %}<div class="notice err" style="margin-top:14px">{{ job.error }}</div>{% endif %}
+  </div>
+
+  {% if job.status != "erreur" %}
+  <script>
+    const JOB_URL = "{{ url_for('job_status', job_id=job.id) }}";
+    async function poll() {
+      try {
+        const data = await (await fetch(JOB_URL)).json();
+        document.getElementById("log").textContent = data.log.join("\n");
+        document.getElementById("statusbadge").textContent = data.status;
+        if (data.finished) return location.reload();
+      } catch (err) { /* on réessaie */ }
+      setTimeout(poll, 1200);
+    }
+    poll();
+  </script>
+  {% endif %}
+
+{% else %}
+  <p class="lede">
+    Relis et corrige avant de lancer le montage. Chaque vignette est la première
+    image de la slide telle qu'elle sera rendue — le zoom sera ajouté à la vidéo.
+  </p>
+
+  {% if notice %}<div class="notice err" style="margin-bottom:18px">{{ notice }}</div>{% endif %}
+
+  <form method="post" action="{{ url_for('update_draft', draft_id=draft.id) }}">
+    <div class="cards">
+      {% for slide in draft.script.slides %}
+      {% set i = loop.index0 %}
+      <div class="card">
+        <img src="{{ url_for('draft_slide', draft_id=draft.id, index=i) }}?v={{ draft.revision }}"
+             alt="Aperçu de la slide {{ loop.index }}" loading="lazy">
+        <div class="card-body">
+          <div class="card-head">
+            <span class="badge">slide {{ loop.index }}</span>
+            <label class="check danger"><input type="checkbox" name="delete_{{ i }}"> supprimer</label>
+          </div>
+
+          <label for="title_{{ i }}">Titre <span class="counter" data-for="title_{{ i }}"></span></label>
+          <textarea id="title_{{ i }}" name="title_{{ i }}" rows="3" maxlength="95" data-grow>{{ slide.title }}</textarea>
+
+          <label for="subtitle_{{ i }}">Sous-titre <span class="counter" data-for="subtitle_{{ i }}"></span></label>
+          <textarea id="subtitle_{{ i }}" name="subtitle_{{ i }}" rows="2" maxlength="140" data-grow>{{ slide.subtitle }}</textarea>
+
+          <div class="card-grid">
+            <div>
+              <label for="position_{{ i }}">Ordre</label>
+              <input type="number" id="position_{{ i }}" name="position_{{ i }}" value="{{ loop.index }}" min="1" step="1">
+            </div>
+            <div>
+              <label for="duration_{{ i }}">Durée (s)</label>
+              <input type="number" id="duration_{{ i }}" name="duration_{{ i }}" value="{{ slide.duration }}" min="1.2" max="12" step="0.1">
+            </div>
+            <div>
+              <label for="image_{{ i }}">Image</label>
+              <select id="image_{{ i }}" name="image_{{ i }}">
+                {% for image in draft.images %}
+                  <option value="{{ loop.index0 }}" {% if loop.index0 == draft.image_index_at(i) %}selected{% endif %}>{{ image.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="panel" style="margin-top:20px">
+      <div class="row">
+        <button type="submit">Mettre à jour l'aperçu</button>
+        <button type="submit" formaction="{{ url_for('build_draft', draft_id=draft.id) }}" class="primary-go">
+          Lancer le montage →
+        </button>
+        <span class="hint" style="margin:0">
+          Total : <strong id="total">—</strong> ·
+          {{ draft.music.name if draft.music else "sans musique" }} ·
+          script {{ draft.script.source }}
+        </span>
+      </div>
+    </div>
+  </form>
+
+  <div class="panel">
+    <h2>Légende générée</h2>
+    <div class="log" style="max-height:180px">{{ draft.script.full_caption() }}</div>
+    <div class="hint">Tu pourras la corriger juste avant de publier.</div>
+  </div>
+
+  <form method="post" action="{{ url_for('regenerate_draft', draft_id=draft.id) }}">
+    <button type="submit" class="btn ghost">Régénérer le script depuis le texte</button>
+    <div class="hint">Reprend le texte d'origine et remplace toutes les slides — tes corrections seront perdues.</div>
+  </form>
+
+  <style>
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column;
+    }
+    .card img { width: 100%; display: block; background: #000; }
+    .card-body { padding: 14px; display: flex; flex-direction: column; gap: 4px; }
+    .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .card-body textarea { min-height: 0; resize: vertical; }
+    .card-body label { margin-top: 8px; }
+    .card-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .check.danger { color: var(--muted); font-size: 12.5px; }
+    .check.danger:hover { color: var(--accent); }
+    .card.removed { opacity: .45; }
+    .counter { float: right; font-variant-numeric: tabular-nums; }
+    button.primary-go { background: #2f7d5b; }
+  </style>
+
+  <script>
+    // Les zones de texte s'ajustent à leur contenu : un titre de 3 lignes
+    // ne doit pas être tronqué dans le formulaire.
+    function grow(area) {
+      area.style.height = "auto";
+      area.style.height = `${area.scrollHeight + 2}px`;
+      const counter = document.querySelector(`.counter[data-for="${area.id}"]`);
+      if (counter) counter.textContent = `${area.value.length} / ${area.maxLength}`;
+    }
+    document.querySelectorAll("textarea[data-grow]").forEach((area) => {
+      grow(area);
+      area.addEventListener("input", () => grow(area));
+    });
+
+    // Une slide cochée « supprimer » est grisée immédiatement.
+    document.querySelectorAll("input[name^=delete_]").forEach((box) => {
+      box.addEventListener("change", () =>
+        box.closest(".card").classList.toggle("removed", box.checked)
+      );
+    });
+
+    // Total de la vidéo = somme des durées moins le recouvrement des fondus.
+    const TRANSITION = {{ cfg.video.transition }};
+    function refreshTotal() {
+      const kept = [...document.querySelectorAll(".card")].filter(
+        (card) => !card.querySelector("input[name^=delete_]").checked
+      );
+      const sum = kept.reduce(
+        (acc, card) => acc + parseFloat(card.querySelector("input[name^=duration_]").value || 0), 0
+      );
+      const total = Math.max(0.5, sum - Math.max(0, kept.length - 1) * TRANSITION);
+      document.getElementById("total").textContent =
+        `${kept.length} slide${kept.length > 1 ? "s" : ""} · ${total.toFixed(1)} s`;
+    }
+    document.querySelectorAll("input[name^=duration_], input[name^=delete_]")
+      .forEach((input) => input.addEventListener("input", refreshTotal));
+    refreshTotal();
+  </script>
+{% endif %}
+{% endblock %}

@@ -132,16 +132,25 @@ reelgen web                       # http://127.0.0.1:5000
 reelgen web --port 8080 --workdir /srv/reels
 ```
 
-Une page, trois temps :
+Quatre temps :
 
 1. **Le formulaire** — tu déposes les images, colles le texte, choisis la
    musique (bibliothèque, fichier importé, ou aucune) et l'habillage (marque,
    badge, couleur d'accent, nombre de slides, durées). Trois pastilles en haut
    indiquent tout de suite si ffmpeg, Claude et Instagram sont prêts.
-2. **La page de suivi** — le montage tourne en arrière-plan, le journal
+2. **L'aperçu des slides** — avant tout montage, chaque slide est rendue en
+   image fixe (environ 0,2 s par slide, sans ffmpeg). C'est exactement ce que
+   la vidéo affichera, au zoom près. Sur cette page tu peux :
+   corriger les titres et sous-titres, changer la durée d'une slide,
+   la supprimer, réordonner les slides, réaffecter une photo, ou régénérer
+   tout le script depuis le texte d'origine. Le total de la vidéo se recalcule
+   à chaque changement. « Mettre à jour l'aperçu » re-rend les vignettes ;
+   « Lancer le montage » passe à l'étape suivante avec le script validé.
+   Le bouton **Monter directement** du formulaire saute cette étape.
+3. **La page de suivi** — le montage tourne en arrière-plan, le journal
    s'actualise en direct. À la fin : l'aperçu vidéo, le bouton de
    téléchargement, et la liste des slides.
-3. **La publication** — la légende s'affiche dans un champ éditable avec son
+4. **La publication** — la légende s'affiche dans un champ éditable avec son
    compteur de caractères. Tu la relis, tu la corriges, tu publies. La case
    **Simulation** est cochée par défaut : le premier clic ne publie rien, il
    vérifie seulement que l'URL de la vidéo et le jeton fonctionnent.
@@ -195,6 +204,25 @@ et `reel.caption.txt` (la légende prête à coller).
 | `--no-llm` | force le découpage heuristique. |
 | `--keep-workdir` | conserve les images intermédiaires, pour déboguer le rendu. |
 
+### `reelgen preview` — voir les slides sans monter
+
+```bash
+reelgen preview --images photos/ --text depeche.txt --out out/preview
+```
+
+Rédige le script, puis écrit une image fixe par slide (`slide_01.jpg`, …) plus
+un `script.json`, et affiche le sommaire en console. Aucun appel à ffmpeg :
+quelques dixièmes de seconde au lieu de la minute d'un montage.
+
+Corrige le `script.json` à la main si besoin, puis monte à partir de lui :
+
+```bash
+reelgen build --images photos/ --script-file out/preview/script.json --out out/reel.mp4
+```
+
+Accepte les mêmes options que `build`, plus `--width` pour la taille des
+vignettes (540 px par défaut).
+
 ### `reelgen publish` — publier une vidéo existante
 
 ```bash
@@ -235,7 +263,9 @@ sortie.
 
 Le texte reste dans une **zone sûre** (entre 168 px du haut et 1440 px) pour ne
 pas passer sous l'interface d'Instagram. Le titre réduit automatiquement sa
-taille de police jusqu'à tenir en 4 lignes.
+taille de police jusqu'à tenir en 4 lignes. Toute la mise en page est
+proportionnelle : changer `video.width` / `video.height` dans `config.yaml`
+met l'habillage à l'échelle plutôt que de le décadrer.
 
 Encodage final : H.264 High/4.1, yuv420p, 30 fps, AAC 128 kb/s,
 `+faststart` — conforme aux attentes d'Instagram pour les Reels.
@@ -298,7 +328,7 @@ reelgen/
   templates/     gabarits HTML de l'interface web
   config.py      defaults < config.yaml < environnement
   script.py      texte → slides + légende (Claude, avec repli heuristique)
-  render.py      Pillow : recadrage des fonds, calques de texte
+  render.py      Pillow : recadrage des fonds, calques de texte, aperçus fixes
   video.py       ffmpeg : Ken Burns, incrustation, fondus, musique
   music.py       sélection de la bande-son
   hosting.py     mise à disposition du .mp4 sur une URL publique

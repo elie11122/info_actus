@@ -14,7 +14,7 @@ from .config import Config, load_config
 from .hosting import HostingError, resolve_public_url
 from .instagram import InstagramError, InstagramPublisher
 from .script import ReelScript, Slide, build_script, credentials_available
-from .video import build_reel
+from .video import build_reel, pair_images, total_duration
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -202,6 +202,59 @@ def cmd_build(args) -> int:
     return 0
 
 
+def cmd_preview(args) -> int:
+    cfg = apply_cli_overrides(load_config(args.config), args)
+
+    images = expand_images(args.images)
+    if not images:
+        return fail("Aucune image trouvée avec --images.")
+    info(f"→ {len(images)} image(s)")
+
+    script = make_script(cfg, args)
+    outdir = Path(args.out)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    info("→ Rendu des aperçus…")
+    paired = pair_images(images, len(script.slides))
+    for index, (slide, source) in enumerate(zip(script.slides, paired)):
+        target = render.render_slide_preview(
+            source,
+            outdir / f"slide_{index + 1:02d}.jpg",
+            width=args.width,
+            size=(cfg.video.width, cfg.video.height),
+            dim=cfg.brand.dim,
+            title=slide.title,
+            subtitle=slide.subtitle,
+            index=index,
+            total=len(script.slides),
+            accent=cfg.brand.accent,
+            brand=cfg.brand.name,
+            kicker=cfg.brand.kicker,
+            bold_fonts=cfg.fonts.bold,
+            regular_fonts=cfg.fonts.regular,
+        )
+        duration = slide.duration or cfg.video.slide_duration
+        info(f"  {index + 1}. {slide.title}")
+        if slide.subtitle:
+            info(f"     {slide.subtitle}")
+        info(f"     {target.name} · {source.name} · {duration:g} s")
+
+    script_path = outdir / "script.json"
+    script_path.write_text(
+        json.dumps(script.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    total = total_duration(
+        [s.duration or cfg.video.slide_duration for s in script.slides],
+        cfg.video.transition,
+    )
+    info(f"\n✓ {len(script.slides)} aperçus dans {outdir} — vidéo estimée à {total:.1f} s")
+    info(f"  script : {script_path}")
+    info("\nCorrige le script.json si besoin, puis monte avec :")
+    info(f"  reelgen build --images {' '.join(str(p) for p in args.images)} "
+         f"--script-file {script_path} --out out/reel.mp4")
+    return 0
+
+
 def cmd_publish(args) -> int:
     cfg = load_config(args.config)
     video = Path(args.video)
@@ -378,7 +431,12 @@ def cmd_doctor(args) -> int:
 # Parseur
 # --------------------------------------------------------------------------- #
 
-def add_build_args(p: argparse.ArgumentParser) -> None:
+def add_build_args(
+    p: argparse.ArgumentParser,
+    *,
+    out_default: str = "out/reel.mp4",
+    out_help: str = "Fichier .mp4 de sortie.",
+) -> None:
     p.add_argument(
         "--images", nargs="+", required=True,
         help="Images de fond : fichiers, dossiers ou motifs glob.",
@@ -391,7 +449,7 @@ def add_build_args(p: argparse.ArgumentParser) -> None:
         "--script-file", default="",
         help="Réutilise un script.json déjà généré au lieu d'appeler le modèle.",
     )
-    p.add_argument("--out", default="out/reel.mp4", help="Fichier .mp4 de sortie.")
+    p.add_argument("--out", default=out_default, help=out_help)
     p.add_argument("--music", default="", help="Fichier audio à utiliser.")
     p.add_argument("--mood", default="", help="Ambiance recherchée dans la bibliothèque.")
     p.add_argument("--no-music", action="store_true", help="Générer une vidéo muette.")
@@ -431,6 +489,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_build = sub.add_parser("build", help="Générer la vidéo seulement.")
     add_build_args(p_build)
     p_build.set_defaults(func=cmd_build)
+
+    p_prev = sub.add_parser(
+        "preview",
+        help="Rendre une image fixe par slide, sans monter la vidéo.",
+    )
+    add_build_args(
+        p_prev,
+        out_default="out/preview",
+        out_help="Dossier où écrire les aperçus et le script.json.",
+    )
+    p_prev.add_argument("--width", type=int, default=540, help="Largeur des aperçus, en pixels.")
+    p_prev.set_defaults(func=cmd_preview)
 
     p_pub = sub.add_parser("publish", help="Publier une vidéo déjà générée.")
     add_publish_args(p_pub, with_video=True)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
 import threading
 import time
 import traceback
@@ -35,7 +36,7 @@ from flask import (
 )
 from werkzeug.utils import secure_filename
 
-from . import ffmpeg, music as music_mod
+from . import ffmpeg, music as music_mod, render
 from .config import Config, load_config
 from .hosting import HostingError, resolve_public_url
 from .instagram import InstagramError, InstagramPublisher
@@ -93,6 +94,51 @@ class JobStore:
     def all(self) -> list[Job]:
         with self._lock:
             return sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
+
+
+@dataclass
+class Draft:
+    """Un reel en préparation : script rédigé, aperçus rendus, pas encore monté."""
+
+    id: str
+    directory: Path
+    images: list[Path]
+    text: str
+    cfg: Config
+    options: dict
+    music: Path | None = None
+    script: ReelScript | None = None
+    # Index dans `images` de la photo affectée à chaque slide.
+    slide_images: list[int] = field(default_factory=list)
+    # Incrémentée à chaque rendu : sert à casser le cache navigateur des vignettes.
+    revision: int = 0
+
+    def image_index_at(self, index: int) -> int:
+        if index < len(self.slide_images):
+            return self.slide_images[index] % len(self.images)
+        return index % len(self.images)
+
+    def image_for(self, index: int) -> Path:
+        return self.images[self.image_index_at(index)]
+
+    def build_images(self) -> list[Path]:
+        """Une image par slide, dans l'ordre, pour le montage."""
+        return [self.image_for(i) for i in range(len(self.script.slides))]
+
+
+class DraftStore:
+    def __init__(self):
+        self._drafts: dict[str, Draft] = {}
+        self._lock = threading.Lock()
+
+    def put(self, draft: Draft) -> Draft:
+        with self._lock:
+            self._drafts[draft.id] = draft
+        return draft
+
+    def get(self, draft_id: str) -> Draft | None:
+        with self._lock:
+            return self._drafts.get(draft_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -165,6 +211,65 @@ def save_music(storage, directory: Path) -> Path:
     return target
 
 
+PREVIEW_WIDTH = 380
+
+
+def render_previews(draft: Draft) -> None:
+    """Rend une image fixe par slide, telle qu'elle apparaîtra au montage."""
+    cfg = draft.cfg
+    out = draft.directory / "preview"
+    shutil.rmtree(out, ignore_errors=True)
+    total = len(draft.script.slides)
+    for index, slide in enumerate(draft.script.slides):
+        render.render_slide_preview(
+            draft.image_for(index),
+            out / f"slide_{index:02d}.jpg",
+            width=PREVIEW_WIDTH,
+            size=(cfg.video.width, cfg.video.height),
+            dim=cfg.brand.dim,
+            title=slide.title,
+            subtitle=slide.subtitle,
+            index=index,
+            total=total,
+            accent=cfg.brand.accent,
+            brand=cfg.brand.name,
+            kicker=cfg.brand.kicker,
+            bold_fonts=cfg.fonts.bold,
+            regular_fonts=cfg.fonts.regular,
+        )
+    draft.revision += 1
+
+
+def apply_edits(draft: Draft, form) -> None:
+    """Applique les corrections du formulaire d'aperçu au script du brouillon.
+
+    Les slides supprimées disparaissent, les autres sont réordonnées selon le
+    champ « position ». Lève ValueError si tout a été supprimé.
+    """
+    entries: list[tuple[float, Slide, int]] = []
+    for index in range(len(draft.script.slides)):
+        if form.get(f"delete_{index}") == "on":
+            continue
+        title = (form.get(f"title_{index}") or "").strip()
+        if not title:
+            continue
+        slide = Slide(
+            title=title,
+            subtitle=(form.get(f"subtitle_{index}") or "").strip(),
+            duration=max(1.2, _as_float(form.get(f"duration_{index}"), draft.cfg.video.slide_duration)),
+        )
+        position = _as_float(form.get(f"position_{index}"), index + 1)
+        image_index = _as_int(form.get(f"image_{index}"), draft.image_index_at(index))
+        entries.append((position, slide, image_index % len(draft.images)))
+
+    if not entries:
+        raise ValueError("Il faut garder au moins une slide.")
+
+    entries.sort(key=lambda item: item[0])
+    draft.script.slides = [slide for _, slide, _ in entries]
+    draft.slide_images = [image for _, _, image in entries]
+
+
 def resolve_music(cfg: Config, form, uploaded: Path | None) -> Path | None:
     mode = form.get("music_mode", "library")
     if mode == "none":
@@ -195,6 +300,7 @@ def create_app(
     root = Path(workdir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     jobs = JobStore()
+    drafts = DraftStore()
 
     def base_config() -> Config:
         # Rechargée à chaque requête : modifier .env ou config.yaml ne demande
@@ -245,44 +351,144 @@ def create_app(
             jobs=[j for j in jobs.all() if j.kind == "build"][:8],
         )
 
+    def _collect_submission(directory: Path):
+        """Lit le formulaire commun à l'aperçu et au montage direct."""
+        run_cfg = base_config()
+        images = save_uploads(request.files.getlist("images"), directory / "images")
+
+        text = (request.form.get("text") or "").strip()
+        text_file = request.files.get("text_file")
+        if text_file and text_file.filename:
+            text = text_file.read().decode("utf-8", errors="replace").strip()
+        if not text:
+            raise ValueError("Le texte d'actualité est vide.")
+
+        uploaded_music = None
+        music_file = request.files.get("music_file")
+        if music_file and music_file.filename:
+            uploaded_music = save_music(music_file, directory / "audio")
+
+        config_from_form(run_cfg, request.form)
+        track = resolve_music(run_cfg, request.form, uploaded_music)
+        options = {
+            "use_llm": request.form.get("no_llm") != "on",
+            "instructions": (request.form.get("instructions") or "").strip(),
+        }
+        return run_cfg, images, text, track, options
+
+    @app.route("/preview", methods=["POST"])
+    def create_preview():
+        draft_id = uuid.uuid4().hex[:12]
+        directory = root / draft_id
+        job = jobs.create("preview", job_id=f"{draft_id}-preview")
+
+        try:
+            run_cfg, images, text, track, options = _collect_submission(directory)
+        except ValueError as exc:
+            job.status = "erreur"
+            job.error = str(exc)
+            return redirect(url_for("draft_page", draft_id=draft_id))
+
+        draft = drafts.put(
+            Draft(
+                id=draft_id,
+                directory=directory,
+                images=images,
+                text=text,
+                cfg=run_cfg,
+                options=options,
+                music=track,
+            )
+        )
+        threading.Thread(target=_run_preview, args=(job, draft), daemon=True).start()
+        return redirect(url_for("draft_page", draft_id=draft_id))
+
+    @app.route("/drafts/<draft_id>")
+    def draft_page(draft_id: str):
+        job = jobs.get(f"{draft_id}-preview")
+        if job is None:
+            abort(404)
+        draft = drafts.get(draft_id)
+        return render_template(
+            "draft.html",
+            job=job,
+            draft=draft,
+            cfg=draft.cfg if draft else base_config(),
+            notice=request.args.get("notice", ""),
+        )
+
+    @app.route("/drafts/<draft_id>/slides/<int:index>.jpg")
+    def draft_slide(draft_id: str, index: int):
+        return _send_artifact(
+            root, draft_id, f"preview/slide_{index:02d}.jpg", "image/jpeg"
+        )
+
+    @app.route("/drafts/<draft_id>/update", methods=["POST"])
+    def update_draft(draft_id: str):
+        draft = drafts.get(draft_id)
+        if draft is None or draft.script is None:
+            abort(404)
+        try:
+            apply_edits(draft, request.form)
+            render_previews(draft)
+        except (ValueError, render.RenderError) as exc:
+            return redirect(url_for("draft_page", draft_id=draft_id, notice=str(exc)))
+        return redirect(url_for("draft_page", draft_id=draft_id))
+
+    @app.route("/drafts/<draft_id>/regenerate", methods=["POST"])
+    def regenerate_draft(draft_id: str):
+        draft = drafts.get(draft_id)
+        if draft is None:
+            abort(404)
+        job = jobs.create("preview", job_id=f"{draft_id}-preview")
+        draft.slide_images = []
+        threading.Thread(target=_run_preview, args=(job, draft), daemon=True).start()
+        return redirect(url_for("draft_page", draft_id=draft_id))
+
+    @app.route("/drafts/<draft_id>/build", methods=["POST"])
+    def build_draft(draft_id: str):
+        draft = drafts.get(draft_id)
+        if draft is None or draft.script is None:
+            abort(404)
+        try:
+            apply_edits(draft, request.form)
+        except ValueError as exc:
+            return redirect(url_for("draft_page", draft_id=draft_id, notice=str(exc)))
+
+        job = jobs.create("build", job_id=draft_id)
+        threading.Thread(
+            target=_run_build,
+            args=(
+                job,
+                draft.cfg,
+                draft.build_images(),
+                draft.text,
+                draft.music,
+                draft.directory,
+                draft.options,
+            ),
+            kwargs={"script": draft.script},
+            daemon=True,
+        ).start()
+        return redirect(url_for("job_page", job_id=job.id))
+
     @app.route("/jobs", methods=["POST"])
     def create_job():
-        run_cfg = base_config()
         job = jobs.create("build")
         job_dir = root / job.id
 
         try:
-            images = save_uploads(request.files.getlist("images"), job_dir / "images")
-
-            text = (request.form.get("text") or "").strip()
-            text_file = request.files.get("text_file")
-            if text_file and text_file.filename:
-                text = text_file.read().decode("utf-8", errors="replace").strip()
-            if not text:
-                raise ValueError("Le texte d'actualité est vide.")
-
-            uploaded_music = None
-            music_file = request.files.get("music_file")
-            if music_file and music_file.filename:
-                uploaded_music = save_music(music_file, job_dir / "audio")
-
-            config_from_form(run_cfg, request.form)
-            track = resolve_music(run_cfg, request.form, uploaded_music)
+            run_cfg, images, text, track, options = _collect_submission(job_dir)
         except ValueError as exc:
             job.status = "erreur"
             job.error = str(exc)
             return redirect(url_for("job_page", job_id=job.id))
 
-        options = {
-            "use_llm": request.form.get("no_llm") != "on",
-            "instructions": (request.form.get("instructions") or "").strip(),
-        }
-        thread = threading.Thread(
+        threading.Thread(
             target=_run_build,
             args=(job, run_cfg, images, text, track, job_dir, options),
             daemon=True,
-        )
-        thread.start()
+        ).start()
         return redirect(url_for("job_page", job_id=job.id))
 
     @app.route("/jobs/<job_id>")
@@ -383,6 +589,51 @@ def _send_artifact(root: Path, job_id: str, name: str, mimetype: str, *, as_atta
 # Exécution en arrière-plan
 # --------------------------------------------------------------------------- #
 
+def _write_script(job: Job, cfg: Config, text: str, options: dict) -> ReelScript:
+    log = job.log.append
+    log("Rédaction du script…")
+    script = build_script(
+        text,
+        api_key=cfg.anthropic_api_key,
+        use_llm=options["use_llm"],
+        on_fallback=lambda reason: log(f"Claude indisponible ({reason}) — découpage heuristique."),
+        model=cfg.script.model,
+        effort=cfg.script.effort,
+        max_slides=cfg.script.max_slides,
+        hashtag_count=cfg.script.hashtags,
+        slide_duration=cfg.video.slide_duration,
+        extra_instructions=options["instructions"],
+    )
+    log(f"{len(script.slides)} slides ({script.source})")
+    return script
+
+
+def _run_preview(job: Job, draft: Draft) -> None:
+    """Rédige le script puis rend une image fixe par slide. Pas de ffmpeg."""
+    log = job.log.append
+    job.status = "en cours"
+    try:
+        log(f"{len(draft.images)} image(s) reçue(s)")
+        draft.script = _write_script(job, draft.cfg, draft.text, draft.options)
+        if not draft.slide_images:
+            draft.slide_images = [
+                i % len(draft.images) for i in range(len(draft.script.slides))
+            ]
+        log("Rendu des aperçus…")
+        render_previews(draft)
+        job.result = {
+            "slides": len(draft.script.slides),
+            "source": draft.script.source,
+        }
+        job.status = "terminé"
+        log("Aperçu prêt.")
+    except Exception as exc:
+        job.status = "erreur"
+        job.error = f"{type(exc).__name__}: {exc}"
+        log(job.error)
+        traceback.print_exc()
+
+
 def _run_build(
     job: Job,
     cfg: Config,
@@ -391,26 +642,17 @@ def _run_build(
     music: Path | None,
     job_dir: Path,
     options: dict,
+    script: ReelScript | None = None,
 ) -> None:
     log = job.log.append
     job.status = "en cours"
     started = time.monotonic()
     try:
         log(f"{len(images)} image(s) reçue(s)")
-        log("Rédaction du script…")
-        script = build_script(
-            text,
-            api_key=cfg.anthropic_api_key,
-            use_llm=options["use_llm"],
-            on_fallback=lambda reason: log(f"Claude indisponible ({reason}) — découpage heuristique."),
-            model=cfg.script.model,
-            effort=cfg.script.effort,
-            max_slides=cfg.script.max_slides,
-            hashtag_count=cfg.script.hashtags,
-            slide_duration=cfg.video.slide_duration,
-            extra_instructions=options["instructions"],
-        )
-        log(f"{len(script.slides)} slides ({script.source})")
+        if script is None:
+            script = _write_script(job, cfg, text, options)
+        else:
+            log(f"{len(script.slides)} slides validées à l'aperçu")
 
         if music:
             log(f"Musique : {music.name}")

@@ -29,7 +29,7 @@
 </div>
 {% endif %}
 
-<form method="post" action="{{ url_for('create_job') }}" enctype="multipart/form-data">
+<form method="post" action="{{ url_for('create_preview') }}" enctype="multipart/form-data">
   <div class="split">
     <div>
       <div class="panel">
@@ -128,7 +128,16 @@
         </div>
       </div>
 
-      <button type="submit">Générer le reel</button>
+      <div class="row">
+        <button type="submit">Voir l'aperçu des slides</button>
+        <button type="submit" formaction="{{ url_for('create_job') }}" class="btn ghost">
+          Monter directement
+        </button>
+      </div>
+      <div class="hint">
+        L'aperçu rend une image fixe par slide en deux secondes : tu corriges les
+        textes, l'ordre et les photos avant de lancer le montage.
+      </div>
     </div>
   </div>
 </form>

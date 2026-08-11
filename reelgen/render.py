@@ -6,6 +6,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
+# Mise en page de référence, en pixels, pour un cadre 1080x1920. Toutes les
+# valeurs sont mises à l'échelle si la vidéo est configurée à une autre taille.
+REF_WIDTH = 1080
+REF_HEIGHT = 1920
 MARGIN = 80
 TEXT_BASELINE = 1440  # bas du bloc de texte (zone sûre au-dessus de l'UI Instagram)
 SCRIM_START = 780
@@ -59,17 +63,16 @@ def hex_to_rgb(value: str) -> tuple[int, int, int]:
 # Image de fond
 # --------------------------------------------------------------------------- #
 
-def prepare_background(
+def build_background(
     source: str | Path,
-    dest: str | Path,
     *,
     size: tuple[int, int],
     dim: float = 0.28,
-    upscale: float = 1.5,
-) -> Path:
+    upscale: float = 1.0,
+) -> Image.Image:
     """Recadre l'image au format vertical et l'assombrit légèrement.
 
-    L'image est rendue plus grande que la cible (`upscale`) pour que le zoom
+    `upscale` produit une image plus grande que la cible, pour que le zoom
     Ken Burns appliqué ensuite par ffmpeg reste net.
     """
     try:
@@ -78,16 +81,22 @@ def prepare_background(
     except Exception as exc:
         raise RenderError(f"Image illisible : {source} ({exc})") from exc
 
-    img = img.convert("RGB")
-    target_w = int(size[0] * upscale)
-    target_h = int(size[1] * upscale)
-
-    # Fond flouté pour les images qui ne couvrent pas le cadre après recadrage.
-    canvas = _cover(img, (target_w, target_h))
-
+    canvas = _cover(img.convert("RGB"), (int(size[0] * upscale), int(size[1] * upscale)))
     if dim > 0:
         canvas = ImageEnhance.Brightness(canvas).enhance(max(0.0, 1.0 - dim))
+    return canvas
 
+
+def prepare_background(
+    source: str | Path,
+    dest: str | Path,
+    *,
+    size: tuple[int, int],
+    dim: float = 0.28,
+    upscale: float = 1.5,
+) -> Path:
+    """Écrit sur disque le fond préparé, prêt pour ffmpeg."""
+    canvas = build_background(source, size=size, dim=dim, upscale=upscale)
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(dest, "JPEG", quality=94)
@@ -182,9 +191,11 @@ def _rounded_badge(
     text: str,
     font: ImageFont.FreeTypeFont,
     color: tuple[int, int, int],
+    *,
+    scale: float = 1.0,
 ) -> int:
     """Dessine un badge arrondi et retourne sa hauteur."""
-    pad_x, pad_y = 22, 12
+    pad_x, pad_y = max(1, round(22 * scale)), max(1, round(12 * scale))
     tw = int(font.getlength(text))
     th = font.size
     x, y = xy
@@ -201,24 +212,27 @@ def _progress_bar(
     draw: ImageDraw.ImageDraw,
     *,
     width: int,
+    margin: int,
     index: int,
     total: int,
     y: int,
+    height: int,
     color: tuple[int, int, int],
 ) -> None:
     if total <= 1:
         return
-    gap = 8
-    usable = width - 2 * MARGIN - gap * (total - 1)
+    gap = max(1, round(height * 4 / 3))
+    usable = width - 2 * margin - gap * (total - 1)
+    if usable <= 0:  # trop de slides pour la largeur disponible
+        return
     seg = usable / total
     for i in range(total):
-        x0 = MARGIN + i * (seg + gap)
+        x0 = margin + i * (seg + gap)
         fill = color + (255,) if i <= index else (255, 255, 255, 70)
-        draw.rounded_rectangle((x0, y, x0 + seg, y + 6), radius=3, fill=fill)
+        draw.rounded_rectangle((x0, y, x0 + seg, y + height), radius=height / 2, fill=fill)
 
 
-def render_overlay(
-    dest: str | Path,
+def build_overlay(
     *,
     title: str,
     subtitle: str = "",
@@ -230,44 +244,63 @@ def render_overlay(
     kicker: str = "",
     bold_fonts: list[str] | None = None,
     regular_fonts: list[str] | None = None,
-) -> Path:
-    """Génère le PNG transparent (texte + habillage) superposé à la vidéo."""
+) -> Image.Image:
+    """Compose le calque transparent (texte + habillage) superposé à la vidéo."""
     bold_fonts = bold_fonts or []
     regular_fonts = regular_fonts or []
     w, h = size
     accent_rgb = hex_to_rgb(accent)
 
+    # Mise à l'échelle depuis la référence 1080x1920, pour que la mise en page
+    # tienne quelle que soit la taille configurée.
+    sx = w / REF_WIDTH
+    sy = h / REF_HEIGHT
+    px = lambda value: max(1, round(value * sx))  # noqa: E731 - horizontal
+    py = lambda value: round(value * sy)  # noqa: E731 - vertical
+
+    margin = px(MARGIN)
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
-    layer.alpha_composite(_vertical_gradient(size, SCRIM_START, 225))
+    layer.alpha_composite(_vertical_gradient(size, py(SCRIM_START), 225))
     draw = ImageDraw.Draw(layer)
 
     # Habillage haut : barre de progression, marque, badge.
-    _progress_bar(draw, width=w, index=index, total=total, y=168, color=accent_rgb)
+    _progress_bar(
+        draw,
+        width=w,
+        margin=margin,
+        index=index,
+        total=total,
+        y=py(168),
+        height=px(6),
+        color=accent_rgb,
+    )
 
-    cursor_y = 206
+    cursor_y = py(206)
     if brand:
-        brand_font = load_font(bold_fonts, 30)
+        brand_font = load_font(bold_fonts, px(30))
         draw.text(
-            (MARGIN, cursor_y),
+            (margin, cursor_y),
             brand.upper(),
             font=brand_font,
             fill=(255, 255, 255, 235),
         )
-        cursor_y += 52
+        cursor_y += py(52)
 
     if kicker and index == 0:
-        badge_font = load_font(bold_fonts, 30)
-        _rounded_badge(draw, (MARGIN, cursor_y), kicker.upper(), badge_font, accent_rgb)
+        badge_font = load_font(bold_fonts, px(30))
+        _rounded_badge(
+            draw, (margin, cursor_y), kicker.upper(), badge_font, accent_rgb, scale=sx
+        )
 
     # Bloc de texte, ancré par le bas.
-    max_width = w - 2 * MARGIN
+    max_width = w - 2 * margin
     title_font, title_lines = fit_text(
         title,
         bold_fonts,
         max_width=max_width,
         max_lines=4,
-        start_size=86,
-        min_size=48,
+        start_size=px(86),
+        min_size=px(48),
     )
     title_leading = int(title_font.size * 1.16)
 
@@ -279,42 +312,93 @@ def render_overlay(
             regular_fonts,
             max_width=max_width,
             max_lines=3,
-            start_size=40,
-            min_size=28,
+            start_size=px(40),
+            min_size=px(28),
         )
     sub_leading = int(sub_font.size * 1.3) if sub_font else 0
 
+    gap = py(26)
     block_h = len(title_lines) * title_leading
     if sub_lines:
-        block_h += 26 + len(sub_lines) * sub_leading
+        block_h += gap + len(sub_lines) * sub_leading
 
-    y = TEXT_BASELINE - block_h
+    if block_h <= 0:
+        # Slide sans texte : on s'arrête à l'habillage.
+        return layer
 
-    # Filet d'accent à gauche du titre.
+    y = py(TEXT_BASELINE) - block_h
+
+    # Filet d'accent à gauche du titre, jamais plus court que ses coins arrondis.
+    rule_top = y + py(8)
+    rule_bottom = max(rule_top + px(8), y + block_h - py(8))
     draw.rounded_rectangle(
-        (MARGIN - 26, y + 8, MARGIN - 18, y + block_h - 8),
-        radius=4,
+        (margin - px(26), rule_top, margin - px(18), rule_bottom),
+        radius=px(4),
         fill=accent_rgb + (255,),
     )
 
     for line in title_lines:
         draw.text(
-            (MARGIN, y),
+            (margin, y),
             line,
             font=title_font,
             fill=(255, 255, 255, 255),
-            stroke_width=2,
+            stroke_width=px(2),
             stroke_fill=(0, 0, 0, 120),
         )
         y += title_leading
 
     if sub_lines and sub_font:
-        y += 26
+        y += gap
         for line in sub_lines:
-            draw.text((MARGIN, y), line, font=sub_font, fill=(235, 235, 240, 240))
+            draw.text((margin, y), line, font=sub_font, fill=(235, 235, 240, 240))
             y += sub_leading
 
+    return layer
+
+
+def render_overlay(dest: str | Path, **kwargs) -> Path:
+    """Écrit le calque de texte en PNG transparent, pour l'incrustation ffmpeg."""
+    layer = build_overlay(**kwargs)
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     layer.save(dest, "PNG")
+    return dest
+
+
+# --------------------------------------------------------------------------- #
+# Aperçu : une slide aplatie en image fixe, sans ffmpeg
+# --------------------------------------------------------------------------- #
+
+def compose_slide(
+    source: str | Path,
+    *,
+    size: tuple[int, int] = (1080, 1920),
+    dim: float = 0.28,
+    width: int | None = None,
+    **overlay_kwargs,
+) -> Image.Image:
+    """Aplatit fond + calque de texte en une seule image.
+
+    C'est la première image de la slide telle que la produira le montage, au
+    zoom près : ffmpeg y ajoutera ensuite le mouvement Ken Burns.
+    """
+    background = build_background(source, size=size, dim=dim, upscale=1.0).convert("RGBA")
+    background.alpha_composite(build_overlay(size=size, **overlay_kwargs))
+    flat = background.convert("RGB")
+
+    if width and width < size[0]:
+        height = round(size[1] * width / size[0])
+        flat = flat.resize((width, height), Image.LANCZOS)
+    return flat
+
+
+def render_slide_preview(
+    source: str | Path, dest: str | Path, *, width: int = 360, **kwargs
+) -> Path:
+    """Écrit l'aperçu d'une slide en JPEG."""
+    image = compose_slide(source, width=width, **kwargs)
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    image.save(dest, "JPEG", quality=88)
     return dest
