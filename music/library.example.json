@@ -1,0 +1,28 @@
+{
+  "tracks": [
+    {
+      "file": "montee-news.mp3",
+      "title": "Montée News",
+      "artist": "",
+      "mood": "serieux",
+      "trending_rank": 1,
+      "license": "Licence commerciale — facture du 12/03, dossier /licences"
+    },
+    {
+      "file": "beat-urbain.mp3",
+      "title": "Beat Urbain",
+      "artist": "",
+      "mood": "energique",
+      "trending_rank": 2,
+      "license": "Creative Commons BY 4.0 — attribution requise en légende"
+    },
+    {
+      "file": "nappe-calme.mp3",
+      "title": "Nappe Calme",
+      "artist": "",
+      "mood": "posé",
+      "trending_rank": 5,
+      "license": "Libre de droits, usage commercial autorisé"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+# Configuration de reelgen. Copier en config.yaml et adapter.
+# Toutes les valeurs ont un défaut : ce fichier est entièrement optionnel.
+
+video:
+  width: 1080
+  height: 1920
+  fps: 30
+  # Durée par slide en secondes (utilisée si le script n'en impose pas)
+  slide_duration: 3.6
+  # Durée du fondu enchaîné entre slides (0 = coupe franche)
+  transition: 0.5
+  # Effet Ken Burns : amplitude du zoom (1.0 = statique)
+  zoom: 1.14
+  crf: 20
+  preset: veryfast
+
+brand:
+  # Petit texte en haut de chaque slide (laisser vide pour masquer)
+  name: ""
+  # Couleur d'accent (badge, barre de progression)
+  accent: "#E8464A"
+  # Étiquette du badge en haut de la première slide
+  kicker: "ACTU"
+  # Assombrissement de l'image de fond (0 = aucun, 1 = noir)
+  dim: 0.28
+
+fonts:
+  # Premier fichier trouvé dans la liste est utilisé.
+  # Dépose tes propres .ttf dans assets/fonts/ et mets le chemin en tête.
+  bold: []
+  regular: []
+
+audio:
+  # Volume de la musique (1.0 = inchangé)
+  volume: 0.85
+  fade_in: 0.8
+  fade_out: 1.8
+  # Dossier de la bibliothèque musicale locale
+  library: music
+
+script:
+  # Modèle Claude utilisé pour rédiger les slides + la légende
+  model: claude-opus-5
+  effort: medium
+  # Nombre de slides visé (le modèle peut s'en écarter d'une unité)
+  max_slides: 6
+  language: fr
+  # Nombre de hashtags dans la légende
+  hashtags: 12
+
+instagram:
+  # Publier aussi le reel dans le fil (recommandé)
+  share_to_feed: true
+  # Secondes dans la vidéo utilisées pour la miniature auto
+  thumb_offset_ms: 800

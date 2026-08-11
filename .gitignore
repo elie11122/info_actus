@@ -1,0 +1,19 @@
+.env
+config.yaml
+out/
+build/
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+
+# Fichiers médias locaux
+music/*.mp3
+music/*.m4a
+music/*.wav
+!music/README.md
+!music/library.example.json
+assets/fonts/*
+!assets/fonts/README.md
+music/library.json

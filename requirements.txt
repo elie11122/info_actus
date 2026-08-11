@@ -1,0 +1,14 @@
+# Coeur
+Pillow>=10.0
+requests>=2.31
+PyYAML>=6.0
+python-dotenv>=1.0
+
+# Génération du script/caption par Claude (optionnel mais recommandé)
+anthropic>=0.69
+
+# ffmpeg statique de secours si ffmpeg n'est pas dans le PATH (optionnel)
+imageio-ffmpeg>=0.5
+
+# Hébergement S3 de la vidéo pour l'API Instagram (optionnel)
+boto3>=1.34
