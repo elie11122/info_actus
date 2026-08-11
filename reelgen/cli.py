@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import glob as globlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -273,6 +274,29 @@ def cmd_music(args) -> int:
     return 0
 
 
+def cmd_web(args) -> int:
+    try:
+        from . import webapp
+    except ImportError as exc:
+        return fail(
+            f"L'interface web nécessite Flask (pip install flask) — {exc}"
+        )
+
+    token = args.token or os.getenv("REELGEN_WEB_TOKEN", "")
+    try:
+        webapp.serve(
+            host=args.host,
+            port=args.port,
+            config_path=args.config,
+            workdir=args.workdir,
+            token=token,
+            debug=args.debug,
+        )
+    except SystemExit as exc:
+        return fail(str(exc))
+    return 0
+
+
 def cmd_doctor(args) -> int:
     cfg = load_config(args.config)
     can_build = True
@@ -416,6 +440,17 @@ def build_parser() -> argparse.ArgumentParser:
     add_build_args(p_run)
     add_publish_args(p_run, with_video=False)
     p_run.set_defaults(func=cmd_run)
+
+    p_web = sub.add_parser("web", help="Lancer l'interface web locale.")
+    p_web.add_argument("--host", default="127.0.0.1", help="Adresse d'écoute.")
+    p_web.add_argument("--port", type=int, default=5000, help="Port d'écoute.")
+    p_web.add_argument("--workdir", default="out/web", help="Dossier des reels générés.")
+    p_web.add_argument(
+        "--token", default="",
+        help="Jeton d'accès partagé. Obligatoire si --host n'est pas local.",
+    )
+    p_web.add_argument("--debug", action="store_true", help="Mode debug Flask.")
+    p_web.set_defaults(func=cmd_web)
 
     p_music = sub.add_parser("music", help="Lister la bibliothèque musicale.")
     p_music.set_defaults(func=cmd_music)

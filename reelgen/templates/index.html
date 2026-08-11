@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}reelgen — nouveau reel{% endblock %}
+
+{% block content %}
+<h1>Nouveau reel</h1>
+<p class="lede">Des images, un texte d'actualité. L'outil rédige les slides, monte la vidéo verticale et prépare la légende.</p>
+
+<div class="row" style="margin-bottom:18px">
+  {% if ffmpeg_ready %}
+    <span class="badge ok">ffmpeg prêt</span>
+  {% else %}
+    <span class="badge err">ffmpeg introuvable</span>
+  {% endif %}
+  {% if llm_ready %}
+    <span class="badge ok">Claude actif ({{ cfg.script.model }})</span>
+  {% else %}
+    <span class="badge warn">Sans Claude — découpage heuristique</span>
+  {% endif %}
+  {% if cfg.instagram.ig_user_id and cfg.instagram.access_token %}
+    <span class="badge ok">Instagram configuré</span>
+  {% else %}
+    <span class="badge warn">Instagram non configuré</span>
+  {% endif %}
+</div>
+
+{% if not ffmpeg_ready %}
+<div class="notice err" style="margin-bottom:18px">
+  ffmpeg est introuvable : le montage échouera. Installe-le, ou <code>pip install imageio-ffmpeg</code>.
+</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('create_job') }}" enctype="multipart/form-data">
+  <div class="split">
+    <div>
+      <div class="panel">
+        <h2>Images</h2>
+        <input type="file" name="images" accept="image/*" multiple required>
+        <div class="hint">Une image par slide. S'il y en a moins que de slides, elles bouclent.</div>
+      </div>
+
+      <div class="panel">
+        <h2>Musique</h2>
+        <div class="grid" style="gap:10px">
+          <label class="check"><input type="radio" name="music_mode" value="library" checked> Bibliothèque locale</label>
+          <select name="library_track">
+            <option value="">Choix automatique parmi les mieux classées</option>
+            {% for track in tracks %}
+              <option value="{{ track.path }}">{{ track.label }}{% if track.trending_rank %} (#{{ track.trending_rank }}){% endif %}</option>
+            {% endfor %}
+          </select>
+          {% if moods %}
+          <select name="mood">
+            <option value="">Toutes les ambiances</option>
+            {% for mood in moods %}<option value="{{ mood }}">{{ mood }}</option>{% endfor %}
+          </select>
+          {% endif %}
+          <label class="check"><input type="radio" name="music_mode" value="upload"> Fichier importé</label>
+          <input type="file" name="music_file" accept="audio/*">
+          <label class="check"><input type="radio" name="music_mode" value="none"> Aucune musique</label>
+        </div>
+        <div class="hint">
+          Les sons tendance sous licence Instagram ne peuvent pas être ajoutés par API.
+          Choisis « aucune musique » puis ajoute l'audio depuis l'application mobile.
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Habillage</h2>
+        <div class="grid two">
+          <div>
+            <label for="brand">Marque</label>
+            <input type="text" id="brand" name="brand" value="{{ cfg.brand.name }}" placeholder="INFO ACTUS">
+          </div>
+          <div>
+            <label for="kicker">Badge (1ʳᵉ slide)</label>
+            <input type="text" id="kicker" name="kicker" value="{{ cfg.brand.kicker }}">
+          </div>
+        </div>
+        <div style="margin-top:14px">
+          <label for="accent">Couleur d'accent</label>
+          <input type="color" id="accent" name="accent" value="{{ cfg.brand.accent }}">
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2>Texte d'actualité</h2>
+        <textarea name="text" rows="11" placeholder="Colle ici la dépêche, le communiqué ou l'article…"></textarea>
+        <div style="margin-top:12px">
+          <label for="text_file">…ou importe un fichier texte (il remplace le champ ci-dessus)</label>
+          <input type="file" id="text_file" name="text_file" accept=".txt,.md,text/plain">
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Montage</h2>
+        <div class="grid four">
+          <div>
+            <label for="slides">Slides max</label>
+            <input type="number" id="slides" name="slides" min="2" max="12" value="{{ cfg.script.max_slides }}">
+          </div>
+          <div>
+            <label for="slide_duration">Durée / slide (s)</label>
+            <input type="number" id="slide_duration" name="slide_duration" step="0.1" min="1.2" max="12" value="{{ cfg.video.slide_duration }}">
+          </div>
+          <div>
+            <label for="transition">Fondu (s)</label>
+            <input type="number" id="transition" name="transition" step="0.1" min="0" max="2" value="{{ cfg.video.transition }}">
+          </div>
+          <div>
+            <label for="effort">Effort du modèle</label>
+            <select id="effort" name="effort">
+              {% for level in ["low", "medium", "high", "xhigh", "max"] %}
+                <option value="{{ level }}" {% if level == cfg.script.effort %}selected{% endif %}>{{ level }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Rédaction</h2>
+        <label for="instructions">Consigne éditoriale (facultatif)</label>
+        <textarea id="instructions" name="instructions" rows="3" placeholder="Ex. : angle local, ton sobre, cite le nom du quartier dans la première slide."></textarea>
+        <div style="margin-top:14px">
+          <label class="check"><input type="checkbox" name="no_llm"> Ne pas utiliser Claude (découpage brut du texte)</label>
+        </div>
+      </div>
+
+      <button type="submit">Générer le reel</button>
+    </div>
+  </div>
+</form>
+
+{% if jobs %}
+<div class="panel recent" style="margin-top:26px">
+  <h2>Reels récents</h2>
+  {% for job in jobs %}
+    <a href="{{ url_for('job_page', job_id=job.id) }}">
+      {{ job.created_at.replace("T", " ") }} — {{ job.status }}
+      {% if job.result.slides %} · {{ job.result.slides }} slides · {{ job.result.duration }} s{% endif %}
+    </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+<script>
+  // Cocher automatiquement le bon mode musique quand on interagit avec un champ.
+  const setMode = (value) => {
+    document.querySelector(`input[name=music_mode][value="${value}"]`).checked = true;
+  };
+  document.querySelector('select[name=library_track]')?.addEventListener('change', () => setMode('library'));
+  document.querySelector('select[name=mood]')?.addEventListener('change', () => setMode('library'));
+  document.querySelector('input[name=music_file]')?.addEventListener('change', (e) => {
+    if (e.target.files.length) setMode('upload');
+  });
+</script>
+{% endblock %}

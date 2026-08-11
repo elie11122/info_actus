@@ -5,6 +5,14 @@ une vidéo verticale 1080×1920 (effet Ken Burns, titres incrustés, fondus,
 musique), écrit la légende avec ses hashtags, et publie le Reel sur ton compte
 Instagram.
 
+Deux façons de l'utiliser — **une interface web** pour le quotidien :
+
+```bash
+reelgen web          # puis ouvre http://127.0.0.1:5000
+```
+
+…et **la ligne de commande** pour scripter ou automatiser :
+
 ```bash
 reelgen run \
   --images photos/ \
@@ -117,6 +125,50 @@ bascule est signalée dans la sortie.
 
 ---
 
+## Interface web
+
+```bash
+reelgen web                       # http://127.0.0.1:5000
+reelgen web --port 8080 --workdir /srv/reels
+```
+
+Une page, trois temps :
+
+1. **Le formulaire** — tu déposes les images, colles le texte, choisis la
+   musique (bibliothèque, fichier importé, ou aucune) et l'habillage (marque,
+   badge, couleur d'accent, nombre de slides, durées). Trois pastilles en haut
+   indiquent tout de suite si ffmpeg, Claude et Instagram sont prêts.
+2. **La page de suivi** — le montage tourne en arrière-plan, le journal
+   s'actualise en direct. À la fin : l'aperçu vidéo, le bouton de
+   téléchargement, et la liste des slides.
+3. **La publication** — la légende s'affiche dans un champ éditable avec son
+   compteur de caractères. Tu la relis, tu la corriges, tu publies. La case
+   **Simulation** est cochée par défaut : le premier clic ne publie rien, il
+   vérifie seulement que l'URL de la vidéo et le jeton fonctionnent.
+
+Les reels générés restent dans `out/web/<identifiant>/` (`--workdir` pour
+changer). Rien n'est supprimé automatiquement : fais le ménage toi-même si le
+disque se remplit.
+
+### Sécurité
+
+L'interface **peut publier sur ton compte Instagram** et n'a pas de gestion de
+comptes. Elle écoute donc sur `127.0.0.1` par défaut, et **refuse de démarrer
+sur une autre adresse sans jeton** :
+
+```bash
+reelgen web --host 0.0.0.0 --token "$(openssl rand -hex 16)"
+# ou : REELGEN_WEB_TOKEN=… reelgen web --host 0.0.0.0
+```
+
+Le jeton est demandé une fois par navigateur. Ça reste une protection minimale :
+pour une exposition durable, mets l'interface derrière un reverse proxy avec
+HTTPS et une vraie authentification.
+
+Le serveur intégré est celui de Flask, prévu pour le développement. Il suffit
+pour un usage local ; pour un déploiement, passe par gunicorn ou uwsgi sur
+`reelgen.webapp:create_app()`.
+
 ## Commandes
 
 ### `reelgen build` — générer la vidéo
@@ -161,6 +213,10 @@ Accepte les options de `build` et de `publish`. La vidéo publiée est celle de
 ```bash
 reelgen run --images photos/ --text depeche.txt --out out/reel.mp4
 ```
+
+### `reelgen web` — lancer l'interface web
+
+Voir la section [Interface web](#interface-web).
 
 ### `reelgen music` — lister la bibliothèque
 
@@ -227,8 +283,9 @@ python -m unittest discover -s tests
 ```
 
 Les tests couvrent le découpage du texte, la normalisation des hashtags et des
-titres, le calcul des durées et des offsets de fondu, le rendu Pillow, et le
-chemin Claude avec un client factice (aucun appel réseau).
+titres, le calcul des durées et des offsets de fondu, le rendu Pillow, le
+chemin Claude avec un client factice, et les routes web (validation du
+formulaire, jeton d'accès, refus des évasions de chemin). Aucun appel réseau.
 
 ---
 
@@ -237,6 +294,8 @@ chemin Claude avec un client factice (aucun appel réseau).
 ```
 reelgen/
   cli.py         interface en ligne de commande
+  webapp.py      interface web Flask (formulaire, suivi, publication)
+  templates/     gabarits HTML de l'interface web
   config.py      defaults < config.yaml < environnement
   script.py      texte → slides + légende (Claude, avec repli heuristique)
   render.py      Pillow : recadrage des fonds, calques de texte

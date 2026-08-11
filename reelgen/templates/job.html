@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+{% block title %}reelgen — reel {{ job.id }}{% endblock %}
+{% block subtitle %}reel {{ job.id }}{% endblock %}
+
+{% block content %}
+<h1 id="heading">Montage</h1>
+<p class="lede" id="statusline">Statut : <span class="badge" id="statusbadge">{{ job.status }}</span></p>
+
+<div class="panel">
+  <h2>Journal</h2>
+  <div class="log" id="log">{{ job.log | join("\n") }}</div>
+  <div id="errorbox" style="margin-top:14px; {% if not job.error %}display:none{% endif %}">
+    <div class="notice err" id="errortext">{{ job.error }}</div>
+  </div>
+</div>
+
+<div id="result" style="{% if job.status != 'terminé' %}display:none{% endif %}">
+  <div class="split">
+    <div class="panel">
+      <h2>Aperçu</h2>
+      <video id="preview" controls playsinline
+             {% if job.status == 'terminé' %}src="{{ url_for('job_video', job_id=job.id) }}"{% endif %}></video>
+      <div class="row" style="margin-top:14px">
+        <a class="btn ghost" href="{{ url_for('job_download', job_id=job.id) }}">Télécharger le .mp4</a>
+      </div>
+      <div class="hint" id="meta">
+        {% if job.result %}{{ job.result.slides }} slides · {{ job.result.duration }} s · script {{ job.result.source }}{% endif %}
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2>Slides</h2>
+        <ul class="slides" id="slidelist">
+          {% for slide in job.result.get("script", {}).get("slides", []) %}
+            <li><span class="num">{{ loop.index }}</span>{{ slide.title }}
+              {% if slide.subtitle %}<div class="sub">{{ slide.subtitle }}</div>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+
+      <form method="post" action="{{ url_for('publish', job_id=job.id) }}" class="panel">
+        <h2>Publier sur Instagram</h2>
+
+        {% if not ig_ready %}
+        <div class="notice" style="margin-bottom:14px">
+          IG_USER_ID et IG_ACCESS_TOKEN ne sont pas définis dans <code>.env</code>.
+          Seule la simulation est possible.
+        </div>
+        {% endif %}
+
+        <label for="caption">Légende — relis-la avant de publier</label>
+        <textarea id="caption" name="caption" rows="9">{{ job.result.get("caption", "") }}</textarea>
+        <div class="hint"><span id="caplen">0</span> / 2200 caractères</div>
+
+        {% if needs_url %}
+        <div style="margin-top:14px">
+          <label for="video_url">URL publique de la vidéo</label>
+          <input type="text" id="video_url" name="video_url" placeholder="https://…/reel.mp4">
+          <div class="hint">
+            Hébergement réglé sur <code>url</code> : Instagram télécharge la vidéo depuis cette adresse.
+            Passe à <code>s3</code> ou <code>local</code> dans <code>.env</code> pour automatiser cette étape.
+          </div>
+        </div>
+        {% endif %}
+
+        <div style="margin-top:14px">
+          <label for="audio_name">Nom de l'audio original (facultatif)</label>
+          <input type="text" id="audio_name" name="audio_name" placeholder="{{ cfg.brand.name or 'Mon média' }} · Actu">
+        </div>
+
+        <div style="margin-top:14px">
+          <label class="check"><input type="checkbox" name="dry_run" checked> Simulation (ne rien publier)</label>
+        </div>
+
+        <div style="margin-top:16px">
+          <button type="submit">Publier</button>
+        </div>
+      </form>
+
+      {% if publish_job %}
+      <div class="panel" id="publishpanel">
+        <h2>Publication — <span id="pubstatus">{{ publish_job.status }}</span></h2>
+        <div class="log" id="publog">{{ publish_job.log | join("\n") }}</div>
+        <div id="publink" style="margin-top:14px">
+          {% if publish_job.result.get("permalink") %}
+            <div class="notice ok">Publié : <a href="{{ publish_job.result.permalink }}" target="_blank" rel="noopener">{{ publish_job.result.permalink }}</a></div>
+          {% elif publish_job.result.get("dry_run") %}
+            <div class="notice">Simulation terminée — rien n'a été publié.</div>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<script>
+const JOB_URL = "{{ url_for('job_status', job_id=job.id) }}";
+const VIDEO_URL = "{{ url_for('job_video', job_id=job.id) }}";
+
+const el = (id) => document.getElementById(id);
+const caption = el("caption");
+const caplen = el("caplen");
+
+function updateCaptionLength() {
+  if (caption && caplen) caplen.textContent = caption.value.length;
+}
+caption?.addEventListener("input", updateCaptionLength);
+updateCaptionLength();
+
+function badgeClass(status) {
+  if (status === "terminé") return "badge ok";
+  if (status === "erreur") return "badge err";
+  return "badge warn";
+}
+
+function renderSlides(slides) {
+  const list = el("slidelist");
+  if (!list || !slides) return;
+  list.innerHTML = slides.map((s, i) =>
+    `<li><span class="num">${i + 1}</span>${escapeHtml(s.title)}` +
+    (s.subtitle ? `<div class="sub">${escapeHtml(s.subtitle)}</div>` : "") + `</li>`
+  ).join("");
+}
+
+function escapeHtml(value) {
+  const div = document.createElement("div");
+  div.textContent = value ?? "";
+  return div.innerHTML;
+}
+
+let previewLoaded = {{ 'true' if job.status == 'terminé' else 'false' }};
+
+async function poll() {
+  let data;
+  try {
+    data = await (await fetch(JOB_URL)).json();
+  } catch (err) {
+    return setTimeout(poll, 4000);
+  }
+
+  el("log").textContent = data.log.join("\n");
+  el("log").scrollTop = el("log").scrollHeight;
+  const badge = el("statusbadge");
+  badge.textContent = data.status;
+  badge.className = badgeClass(data.status);
+
+  if (data.error) {
+    el("errorbox").style.display = "";
+    el("errortext").textContent = data.error;
+  }
+
+  if (data.status === "terminé" && !previewLoaded) {
+    previewLoaded = true;
+    el("result").style.display = "";
+    el("preview").src = VIDEO_URL;
+    if (caption && !caption.value) {
+      caption.value = data.result.caption || "";
+      updateCaptionLength();
+    }
+    el("meta").textContent =
+      `${data.result.slides} slides · ${data.result.duration} s · script ${data.result.source}`;
+    renderSlides(data.result.script?.slides);
+  }
+
+  if (data.publish) {
+    const panel = el("publishpanel");
+    if (panel) {
+      el("pubstatus").textContent = data.publish.status;
+      el("publog").textContent = data.publish.log.join("\n");
+      const link = data.publish.result?.permalink;
+      if (link) {
+        el("publink").innerHTML =
+          `<div class="notice ok">Publié : <a href="${escapeHtml(link)}" target="_blank" rel="noopener">${escapeHtml(link)}</a></div>`;
+      }
+    } else if (data.publish.status !== "en attente") {
+      location.reload();
+      return;
+    }
+  }
+
+  const running = !data.finished || (data.publish && !data.publish.finished);
+  if (running) setTimeout(poll, 1500);
+}
+
+poll();
+</script>
+{% endblock %}

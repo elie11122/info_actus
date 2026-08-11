@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}reelgen — accès{% endblock %}
+{% block subtitle %}accès protégé{% endblock %}
+
+{% block content %}
+<div class="panel" style="max-width:420px; margin:60px auto">
+  <h2>Jeton d'accès</h2>
+  {% if error %}<div class="notice err" style="margin-bottom:14px">{{ error }}</div>{% endif %}
+  <form method="post">
+    <label for="token">Jeton</label>
+    <input type="text" id="token" name="token" autofocus autocomplete="off">
+    <div style="margin-top:16px"><button type="submit">Entrer</button></div>
+  </form>
+  <div class="hint">Défini au lancement par <code>--token</code> ou <code>REELGEN_WEB_TOKEN</code>.</div>
+</div>
+{% endblock %}
